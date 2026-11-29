@@ -3,6 +3,7 @@ package outbound
 import (
 	"context"
 	"net"
+	"net/netip"
 
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/common/dialer"
@@ -11,6 +12,7 @@ import (
 	"github.com/sagernet/sing-box/option"
 	"github.com/sagernet/sing-dns"
 	"github.com/sagernet/sing/common"
+	"github.com/sagernet/sing/common/bufio"
 	E "github.com/sagernet/sing/common/exceptions"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
@@ -87,6 +89,13 @@ func (h *Socks) DialContext(ctx context.Context, network string, destination M.S
 		}
 		return N.DialSerial(ctx, h.client, network, destination, destinationAddresses)
 	}
+	if N.NetworkName(network) == N.NetworkUDP {
+		packetConn, err := h.associate(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return bufio.NewBindPacketConn(packetConn, destination), nil
+	}
 	return h.client.DialContext(ctx, network, destination)
 }
 
@@ -110,7 +119,17 @@ func (h *Socks) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.
 		return packetConn, nil
 	}
 	h.logger.InfoContext(ctx, "outbound packet connection to ", destination)
-	return h.client.ListenPacket(ctx, destination)
+	return h.associate(ctx)
+}
+
+// associate opens a UDP association. Its request names the address the
+// datagrams come from, not where they go (RFC 1928, section 7). The client
+// can't know its address as the server sees it, so send zeros, which servers
+// that check it, such as xray, take as the address of the TCP connection;
+// naming the destination makes them drop every datagram. Each datagram still
+// carries its own destination.
+func (h *Socks) associate(ctx context.Context) (net.PacketConn, error) {
+	return h.client.ListenPacket(ctx, M.Socksaddr{Addr: netip.IPv4Unspecified()})
 }
 
 func (h *Socks) NewConnection(ctx context.Context, conn net.Conn, metadata adapter.InboundContext) error {
